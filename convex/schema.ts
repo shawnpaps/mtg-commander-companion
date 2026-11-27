@@ -1,5 +1,6 @@
 import { defineSchema, defineTable } from "convex/server";
 import { v } from "convex/values";
+import { voiceCandidate, voiceReceipt } from "./voice/types";
 
 export const formatValidator = v.union(
   v.literal("standard"),
@@ -106,6 +107,7 @@ export default defineSchema({
     counters: v.array(v.object({ type: v.string(), count: v.number() })),
     attachedTo: v.optional(v.id("cards")),
     position: v.number(),
+    revision: v.optional(v.number()),
   })
     .index("by_game", ["gameId"])
     .index("by_game_controller", ["gameId", "controllerId"]),
@@ -123,6 +125,29 @@ export default defineSchema({
   })
     .index("by_game", ["gameId"])
     .index("by_game_active", ["gameId", "undone"]),
+
+  commanderVoiceCommands: defineTable({
+    commandId: v.string(),
+    gameId: v.id("games"),
+    playerId: v.id("players"),
+    sessionId: v.id("sessions"),
+    turnNumber: v.number(),
+    turnPlayerId: v.id("players"),
+    offTurn: v.boolean(),
+    issuedAt: v.number(),
+    stage: v.union(
+      v.literal("recording"), v.literal("resolving"), v.literal("ready"),
+      v.literal("cancelled"), v.literal("completed"),
+    ),
+    candidates: v.optional(v.array(voiceCandidate)),
+    automatic: v.optional(v.boolean()),
+    receipt: v.optional(voiceReceipt),
+    cardRevision: v.optional(v.number()),
+  })
+    .index("by_player_command", ["playerId", "commandId"])
+    .index("by_device_issued", ["sessionId", "issuedAt"])
+    .index("by_game_issued", ["gameId", "issuedAt"])
+    .index("by_issued", ["issuedAt"]),
 
   // Single-row progress marker for the paginated Scryfall seed. Convex has no
   // cheap COUNT(*) and cardCache rows are far too large to collect(), so the

@@ -75,6 +75,70 @@ build.
 | `npm run typecheck` | `vue-tsc --noEmit` |
 | `npm run convex` | `convex dev` — push functions, watch for changes |
 | `npm run seed` | Populate the Scryfall card cache (see below) |
+| `npm run test:voice` | Commander voice tests with mocked ElevenLabs and Scryfall |
+
+### Commander voice casting
+
+Set `ELEVENLABS_API_KEY` under **Settings → Environment Variables** in the
+Convex dashboard for the development deployment and, when releasing the
+feature, the separate production deployment. If the key is already present on
+the deployment you want to test, it needs no change. Keep it in Convex.
+The browser receives a single-use `realtime_scribe` token with a 20-second
+session cap. [ElevenLabs token reference](https://elevenlabs.io/docs/api-reference/tokens/create)
+
+Use an ElevenLabs workspace with realtime Speech to Text access and available
+credits. In **Developers → API Keys**, give a restricted key **Speech to Text**
+access and accept the Scribe terms in the ElevenLabs dashboard when prompted.
+[API key permissions](https://elevenlabs.io/docs/help-center/technical/how-do-i-authorize-myself-using-an-api-key),
+[Scribe access and limits](https://elevenlabs.io/docs/overview/capabilities/speech-to-text),
+[Scribe errors](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/event-reference)
+
+- `ELEVENLABS_SCRIBE_MODEL` is optional in Convex. It defaults to
+  `scribe_v3_live` and also accepts `scribe_v2_realtime`.
+  [Realtime model options](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime)
+- `ELEVENLABS_ZERO_RETENTION=true` optionally requests ElevenLabs Zero
+  Retention Mode on supported accounts. Otherwise the workspace's provider
+  retention policy applies. BoardState streams audio directly from the browser
+  to ElevenLabs and keeps audio and spoken text out of its database.
+  [Realtime retention setting](https://elevenlabs.io/docs/api-reference/speech-to-text/v-1-speech-to-text-realtime)
+- HTTPS (or localhost), microphone permission, and a browser that supports
+  `getUserMedia`, Web Audio worklets and WebSockets are required. The Scribe
+  client encodes mono microphone audio as 16 kHz PCM. There are no new
+  `VITE_*` variables. [JavaScript SDK](https://elevenlabs.io/docs/eleven-api/resources/libraries/scribe-stt/javascript-scribe)
+
+On **My Board** in an active Commander game, tap **Speak a card** on your turn
+or **Respond out of turn** to record on your seat during another player's turn.
+Say one English command and pause. The first completed utterance ends the
+recording. You can stop and discard it at any time before it is submitted.
+Permanents and lands can be recorded automatically when the card and source
+are clear. Instants and sorceries prompt you to confirm the graveyard after
+they resolve in the physical game. Say the face name for cards with multiple
+faces. Match suggestions are strongest for the selected commander and cards
+in an imported deck. Without a usable deck list, card search goes through
+Scryfall and fuzzy suggestions require confirmation.
+[Scribe commit strategies](https://elevenlabs.io/docs/eleven-api/guides/how-to/speech-to-text/realtime/transcripts-and-commit-strategies)
+
+**Cast a card** and **Play from your deck** remain available. A voice command
+that finds no card offers a prefilled search. To move an already tracked card
+directly, use its board controls. The voice notification's **Undo** reverses
+its own play while the affected card remains unchanged.
+
+#### Real-device smoke test
+
+1. Join an active Commander game on two devices over HTTPS. Use a guest seat and
+   a signed-in seat with an imported deck. Set a commander in **My Board**.
+2. On the active device, tap **Speak a card**, grant microphone access, say
+   “Cast Sol Ring,” and pause. Check the battlefield and game log on the
+   second device. Tap **Undo** after that device makes an unrelated play and
+   verify only Sol Ring was removed.
+3. Try “I'm paying two black and three to cast Sheoldred,” “Cast my commander,”
+   and “Play Command Tower.” Check that the commander moves from its command
+   zone and that uncertain matches ask for a choice.
+4. Say “Cast Swords to Plowshares.” Check that it appears in the graveyard only
+   after confirmation. Say “Should I cast Sol Ring?” and verify no card moves.
+5. Use **Respond out of turn** on the second device and confirm ownership.
+   Pass the turn during another recording, switch tabs within the app, deny
+   microphone access, and verify microphone cleanup and manual fallback.
 
 ## Deploying
 
@@ -140,10 +204,10 @@ budget. `seedBulkCards` walks the paginated search API instead, 175 cards per
 page, hopping to a fresh action every `pagesPerRun` pages. That also keeps it
 inside Scryfall's 50–100ms rate limit.
 
-**The app works before the seed finishes.** Casting a card that isn't cached yet
-creates it with a placeholder name and schedules `backfillCard`, which fetches
-the single card from Scryfall and patches the name and art in place. The card
-search box queries Scryfall live and warms the cache with whatever it returns.
+**The app works before the seed finishes.** Card search queries Scryfall live and
+warms the cache. Commander checks the card's type before choosing its zone and
+fetches the record when needed. Other formats can create a placeholder and
+schedule `backfillCard` to fill in the name and art.
 
 Check status with `npx convex run cardCache:seedProgress '{}'` (add `--prod` for
 production). It reports `processed`, `done`, and `hasCards` — the last one

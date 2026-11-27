@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from "vue";
+import { nextTick, onScopeDispose, ref, watch } from "vue";
 import { api } from "@convex/_generated/api";
 import { useAction } from "../lib/useConvex";
 
@@ -21,7 +21,7 @@ const props = withDefaults(
   { variant: "dashed" },
 );
 
-const emit = defineEmits<{ select: [result: SearchResult] }>();
+const emit = defineEmits<{ select: [result: SearchResult]; opened: [] }>();
 
 const searchCards = useAction(api.scryfall.searchCards);
 
@@ -29,31 +29,47 @@ const open = ref(false);
 const term = ref("");
 const results = ref<SearchResult[]>([]);
 const loading = ref(false);
+const searchFailed = ref(false);
+const input = ref<HTMLInputElement>();
 
 let debounce: ReturnType<typeof setTimeout> | undefined;
 let seq = 0;
 
-watch(term, (value) => {
+watch([term, open], ([value, isOpen]) => {
   clearTimeout(debounce);
-  if (value.trim().length < 2) {
-    results.value = [];
-    return;
-  }
+  const mine = ++seq;
+  results.value = [];
+  searchFailed.value = false;
+  loading.value = isOpen && value.trim().length >= 2;
+  if (!loading.value) return;
   debounce = setTimeout(async () => {
-    // Ignore responses that arrive after a newer keystroke.
-    const mine = ++seq;
-    loading.value = true;
     try {
       const found = await searchCards({
         query: value.trim(),
         commanderOnly: props.commanderOnly,
       });
       if (mine === seq) results.value = found;
+    } catch {
+      if (mine === seq) searchFailed.value = true;
     } finally {
       if (mine === seq) loading.value = false;
     }
   }, 300);
+}, { flush: "sync" });
+
+onScopeDispose(() => {
+  clearTimeout(debounce);
+  seq += 1;
 });
+
+function openFor(value = term.value) {
+  if (props.disabled) return;
+  term.value = value;
+  open.value = true;
+  emit("opened");
+  void nextTick(() => input.value?.focus());
+}
+defineExpose({ openFor });
 
 function choose(result: SearchResult) {
   open.value = false;
@@ -73,7 +89,7 @@ function choose(result: SearchResult) {
           : 'border border-dashed border-board-edge text-fg-muted'
       "
       :disabled="disabled"
-      @click="open = true"
+      @click="openFor()"
     >
       {{ label }}
     </button>
@@ -82,9 +98,10 @@ function choose(result: SearchResult) {
       <div v-if="open" class="fixed inset-0 z-50 flex flex-col bg-board-bg">
         <div class="flex items-center gap-2 border-b border-board-edge p-3">
           <input
+            ref="input"
             v-model="term"
             type="search"
-            autofocus
+            aria-label="Search for a card"
             :placeholder="placeholder ?? 'Search Scryfall…'"
             class="flex-1 rounded-xl border border-board-edge-strong bg-board-panel px-4 py-3 text-base outline-none focus:border-board-accent"
           />
@@ -96,6 +113,9 @@ function choose(result: SearchResult) {
         <div class="flex-1 overflow-y-auto p-3">
           <p v-if="loading" class="py-6 text-center text-xs text-fg-subtle">
             Searching…
+          </p>
+          <p v-else-if="searchFailed" class="py-6 text-center text-xs text-fg-subtle">
+            Search is unavailable. Try again in a moment.
           </p>
           <p
             v-else-if="term.trim().length >= 2 && !results.length"

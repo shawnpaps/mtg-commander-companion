@@ -43,6 +43,13 @@ const isHost = computed(
 const turnPlayer = computed(() =>
   players.value.find((p) => p._id === game.value?.turnPlayerId),
 );
+const voiceTurn = computed(() => {
+  const table = game.value;
+  const seat = myPlayer.value;
+  if (table?.format !== "commander" || table.status !== "active" || !table.turnPlayerId ||
+      !seat || seat.gameId !== table._id) return undefined;
+  return { playerId: seat._id, turnNumber: table.turnNumber, turnPlayerId: table.turnPlayerId };
+});
 
 const TABS: Array<{ id: SubView; label: string; icon: string }> = [
   { id: "board", label: "My Board", icon: "▣" },
@@ -128,10 +135,12 @@ function callGame() {
     <div class="flex-1 pb-24">
       <MyBoard
         v-if="subView === 'board'"
+        :key="game._id"
         :game-id="game._id"
         :format="game.format"
         :players="players"
         :cards="cards"
+        :voice-turn="voiceTurn"
       />
       <TableView
         v-else-if="subView === 'table'"

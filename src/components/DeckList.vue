@@ -13,7 +13,7 @@ const props = defineProps<{
   inPlayIds: string[];
 }>();
 
-const emit = defineEmits<{ select: [result: SearchResult] }>();
+const emit = defineEmits<{ select: [result: SearchResult]; opened: [] }>();
 
 const open = ref(false);
 const term = ref("");
@@ -97,7 +97,7 @@ function cast(card: (typeof filtered.value)[number]) {
   <div>
     <button
       class="flex w-full items-center justify-center gap-2 rounded-xl border border-board-edge py-3 text-sm text-fg-tertiary transition-colors active:bg-board-panel"
-      @click="open = true"
+      @click="open = true; emit('opened')"
     >
       <span class="text-fg-subtle">▤</span>
       {{ deckName ? `Play from ${deckName}` : 'Play from your deck' }}

@@ -1,14 +1,16 @@
 <script setup lang="ts">
-import { computed, ref } from "vue";
+import { computed, nextTick, ref } from "vue";
 import Card from "../components/Card.vue";
 import CardSearch, { type SearchResult } from "../components/CardSearch.vue";
 import CommanderPicker from "../components/CommanderPicker.vue";
 import DeckList from "../components/DeckList.vue";
+import CommanderVoice from "../components/CommanderVoice.vue";
 import { api } from "@convex/_generated/api";
-import { useMutation, useQuery } from "../lib/useConvex";
+import { useAction, useMutation, useQuery } from "../lib/useConvex";
 import { convexAuthenticated } from "../lib/auth";
 import { playerId } from "../lib/store";
 import { groupCards } from "../lib/cardTypes";
+import { isInstantOrSorcery } from "@convex/cardType";
 import type { Doc, Id } from "@convex/_generated/dataModel";
 
 const props = defineProps<{
@@ -16,6 +18,7 @@ const props = defineProps<{
   format: string;
   players: Doc<"players">[];
   cards: Doc<"cards">[];
+  voiceTurn?: { playerId: Id<"players">; turnNumber: number; turnPlayerId: Id<"players"> };
 }>();
 
 const ZONES = [
@@ -26,7 +29,14 @@ const ZONES = [
 ] as const;
 
 const castCard = useMutation(api.cards.castCard);
+const fetchCard = useAction(api.scryfall.fetchCard);
 const zone = ref<(typeof ZONES)[number]["id"]>("battlefield");
+const search = ref<InstanceType<typeof CardSearch>>();
+const voice = ref<InstanceType<typeof CommanderVoice>>();
+const spellDialog = ref<HTMLDialogElement>();
+const pendingSpell = ref<SearchResult>();
+const casting = ref(false);
+const castError = ref("");
 
 const me = computed(
   () => props.players.find((p) => p._id === playerId.value) ?? null,
@@ -61,18 +71,54 @@ const deck = useQuery(api.decks.getDeck, () =>
 // Everything already on the table, so the deck list can mark what's been cast.
 const inPlayIds = computed(() => mine.value.map((c) => c.scryfallId));
 
-function cast(result: SearchResult) {
-  if (!playerId.value) return;
-  castCard({
-    gameId: props.gameId,
-    playerId: playerId.value,
-    scryfallId: result.scryfallId,
-  });
+async function cast(result: SearchResult, resolvedToGraveyard = false) {
+  const actingPlayer = me.value;
+  if (!actingPlayer || casting.value) return;
+  casting.value = true;
+  castError.value = "";
+  try {
+    const typeLine = result.typeLine ?? (props.format === "commander"
+      ? (await fetchCard({ scryfallId: result.scryfallId }))?.typeLine
+      : undefined);
+    if (props.format === "commander" && !typeLine) {
+      castError.value = "Could not verify this card's type. Try searching for the card again.";
+      return;
+    }
+    if (props.format === "commander" && isInstantOrSorcery(typeLine) && !resolvedToGraveyard) {
+      pendingSpell.value = { ...result, typeLine };
+      await nextTick();
+      spellDialog.value?.showModal();
+      return;
+    }
+    await castCard({
+      gameId: props.gameId, playerId: actingPlayer._id, scryfallId: result.scryfallId,
+      resolvedToGraveyard: resolvedToGraveyard || undefined,
+    });
+  } catch {
+    castError.value = "Could not record this card. Check your board before trying again.";
+  } finally {
+    casting.value = false;
+  }
+}
+
+async function confirmSpell() {
+  const spell = pendingSpell.value;
+  if (!spell) return;
+  spellDialog.value?.close();
+  await cast(spell, true);
 }
 </script>
 
 <template>
   <div class="mx-auto w-full max-w-4xl px-3 py-4">
+    <CommanderVoice
+      v-if="voiceTurn"
+      ref="voice"
+      :game-id="gameId"
+      v-bind="voiceTurn"
+      @search="search?.openFor($event)"
+    />
+
     <CommanderPicker
       v-if="me && format === 'commander'"
       :game-id="gameId"
@@ -128,8 +174,10 @@ function cast(result: SearchResult) {
 
     <div class="mt-6 flex flex-col gap-2">
       <CardSearch
+        ref="search"
         label="+ Cast a card"
-        :disabled="!playerId"
+        :disabled="!me"
+        @opened="voice?.stop()"
         @select="cast"
       />
       <DeckList
@@ -137,9 +185,27 @@ function cast(result: SearchResult) {
         :deck-id="deckId"
         :deck-name="deck.name"
         :in-play-ids="inPlayIds"
+        @opened="voice?.stop()"
         @select="cast"
       />
+      <p v-if="castError" role="alert" class="text-sm text-fg-secondary">{{ castError }}</p>
     </div>
+
+    <dialog
+      ref="spellDialog"
+      aria-labelledby="resolve-spell-title"
+      class="m-auto w-[calc(100%-2rem)] max-w-sm rounded-2xl border border-board-edge-strong bg-board-panel p-4 text-fg backdrop:bg-black/70"
+      @close="pendingSpell = undefined"
+    >
+      <h2 id="resolve-spell-title" class="font-semibold">{{ pendingSpell?.name }}</h2>
+      <p class="mt-2 text-sm text-fg-secondary">
+        Confirm that the spell resolved to your graveyard. BoardState records the result of your physical game.
+      </p>
+      <div class="mt-4 flex flex-wrap gap-2">
+        <button type="button" autofocus class="min-h-11 rounded-lg border border-board-edge-strong px-3 text-sm" @click="spellDialog?.close()">Cancel</button>
+        <button type="button" class="min-h-11 rounded-lg bg-board-accent px-3 text-sm font-semibold text-zinc-950" @click="confirmSpell">Record in graveyard</button>
+      </div>
+    </dialog>
   </div>
 </template>
 

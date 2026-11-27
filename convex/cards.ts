@@ -5,9 +5,12 @@ import {
   type MutationCtx,
 } from "./_generated/server";
 import { internal } from "./_generated/api";
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { zoneValidator } from "./schema";
-import { writeLog } from "./undo";
+import { patchTrackedCard, writeLog, type InversePatch } from "./undo";
+import type { Doc, Id } from "./_generated/dataModel";
+import { normalizeName } from "./voice/commands";
+import { isInstantOrSorcery } from "./cardType";
 
 const counterValidator = v.array(
   v.object({ type: v.string(), count: v.number() }),
@@ -37,68 +40,126 @@ async function factsFor(
 
   if (!row) return { facts: { name: "Unknown Card" }, cached: false };
 
-  const oracle = (row.oracleData ?? {}) as { type_line?: string };
+  const oracle = (row.oracleData ?? {}) as {
+    type_line?: string;
+    card_faces?: Array<{ type_line?: string }>;
+  };
   return {
     facts: {
       name: row.name,
       imageUrl: pickImage(row.imageUris),
-      typeLine: oracle.type_line,
+      typeLine: oracle.type_line ?? oracle.card_faces?.[0]?.type_line,
     },
     cached: true,
   };
 }
 
-/**
- * Put a card onto the battlefield. If the cache hasn't been seeded yet we still
- * create the card with placeholder text and schedule a lazy Scryfall fetch to
- * fill in the name, art and type — the game never blocks on the cache.
- */
+export function sameTrackedCard(card: Doc<"cards">, scryfallId: string, name: string) {
+  return card.scryfallId === scryfallId ||
+    (name !== "Unknown Card" && normalizeName(card.name) === normalizeName(name));
+}
+
+export function isSelectedCommander(
+  card: Doc<"cards"> | null,
+  player: Doc<"players">,
+): card is Doc<"cards"> {
+  return !!card && card._id === player.commanderCardId &&
+    card.gameId === player.gameId && card.ownerId === player._id;
+}
+
+/** Record one tracked result for the manual picker or the verified voice flow. */
+export async function recordCard(
+  ctx: MutationCtx,
+  args: {
+    gameId: Id<"games">;
+    playerId: Id<"players">;
+    scryfallId: string;
+    facts: CardFacts;
+    destination: "battlefield" | "graveyard";
+    source?: Doc<"cards">;
+  },
+) {
+  const { gameId, playerId, scryfallId, facts, destination, source } = args;
+  const siblings = await ctx.db
+    .query("cards")
+    .withIndex("by_game_controller", (q) =>
+      q.eq("gameId", gameId).eq("controllerId", playerId),
+    )
+    .collect();
+  const position = siblings.filter((card) => card.zone === destination).length;
+
+  let cardId: Id<"cards">;
+  let inverse: InversePatch;
+  if (source) {
+    cardId = source._id;
+    await patchTrackedCard(ctx, source, {
+      ...(source.name === "Unknown Card" ? facts : {}),
+      zone: destination, position, tapped: false,
+    });
+    inverse = {
+      kind: "patchCard",
+      cardId,
+      patch: { zone: source.zone, position: source.position, tapped: source.tapped },
+    };
+  } else {
+    cardId = await ctx.db.insert("cards", {
+      gameId,
+      ownerId: playerId,
+      controllerId: playerId,
+      scryfallId,
+      ...facts,
+      zone: destination,
+      tapped: false,
+      flipped: false,
+      counters: [],
+      position,
+    });
+    inverse = { kind: "deleteCard", cardId };
+  }
+
+  const name = source && source.name !== "Unknown Card" ? source.name : facts.name;
+  const logId = await writeLog(ctx, {
+    gameId,
+    actorId: playerId,
+    action: "card.cast",
+    payload: { cardId, name, to: destination },
+    inverse,
+  });
+  return { cardId, logId, name, destination };
+}
+
+/** Keep the existing manual cast entry point, including lazy cache backfill. */
 export const castCard = mutation({
   args: {
     gameId: v.id("games"),
     playerId: v.id("players"),
     scryfallId: v.string(),
+    resolvedToGraveyard: v.optional(v.boolean()),
   },
-  handler: async (ctx, { gameId, playerId, scryfallId }) => {
+  handler: async (ctx, { gameId, playerId, scryfallId, resolvedToGraveyard }) => {
     const { facts, cached } = await factsFor(ctx, scryfallId);
-
-    const siblings = await ctx.db
-      .query("cards")
-      .withIndex("by_game_controller", (q) =>
-        q.eq("gameId", gameId).eq("controllerId", playerId),
-      )
-      .collect();
-
-    const cardId = await ctx.db.insert("cards", {
-      gameId,
-      ownerId: playerId,
-      controllerId: playerId,
-      scryfallId,
-      name: facts.name,
-      imageUrl: facts.imageUrl,
-      typeLine: facts.typeLine,
-      zone: "battlefield",
-      tapped: false,
-      flipped: false,
-      counters: [],
-      position: siblings.length,
-    });
-
-    if (!cached) {
-      await ctx.scheduler.runAfter(0, internal.scryfall.backfillCard, {
-        scryfallId,
-        cardId,
-      });
+    const [game, player] = await Promise.all([ctx.db.get(gameId), ctx.db.get(playerId)]);
+    if (game?.format === "commander" && isInstantOrSorcery(facts.typeLine) && !resolvedToGraveyard) {
+      throw new ConvexError("Confirm that the spell resolved to your graveyard.");
     }
-
-    await writeLog(ctx, {
-      gameId,
-      actorId: playerId,
-      action: "card.cast",
-      payload: { cardId, name: facts.name },
-      inverse: { kind: "deleteCard", cardId },
+    if (resolvedToGraveyard && !isInstantOrSorcery(facts.typeLine)) {
+      throw new ConvexError("Only a confirmed instant or sorcery can be recorded directly in the graveyard.");
+    }
+    const commander = player?.commanderCardId ? await ctx.db.get(player.commanderCardId) : null;
+    const source = player?.gameId === gameId && isSelectedCommander(commander, player) &&
+      commander.controllerId === playerId && commander.zone === "command" &&
+      sameTrackedCard(commander, scryfallId, facts.name) ? commander : undefined;
+    if (game?.format === "commander" && !source && !facts.typeLine) {
+      throw new ConvexError("The card type is unavailable. Look up the card and try again.");
+    }
+    const { cardId } = await recordCard(ctx, {
+      gameId, playerId, scryfallId, facts, source,
+      destination: resolvedToGraveyard && !source ? "graveyard" : "battlefield",
     });
 
+    if (!cached && !source) {
+      await ctx.scheduler.runAfter(0, internal.scryfall.backfillCard, { scryfallId, cardId });
+    }
     return cardId;
   },
 });
@@ -176,7 +237,7 @@ export const moveCard = mutation({
       .collect();
     const position = destination.filter((c) => c.zone === zone).length;
 
-    await ctx.db.patch(cardId, {
+    await patchTrackedCard(ctx, card, {
       zone,
       position,
       // Leaving the battlefield resets board-only state.
@@ -207,7 +268,7 @@ export const toggleTap = mutation({
     const card = await ctx.db.get(cardId);
     if (!card) throw new Error("Card not found");
 
-    await ctx.db.patch(cardId, { tapped: !card.tapped });
+    await patchTrackedCard(ctx, card, { tapped: !card.tapped });
     await writeLog(ctx, {
       gameId: card.gameId,
       actorId: card.controllerId,
@@ -224,7 +285,7 @@ export const toggleFlip = mutation({
     const card = await ctx.db.get(cardId);
     if (!card) throw new Error("Card not found");
 
-    await ctx.db.patch(cardId, { flipped: !card.flipped });
+    await patchTrackedCard(ctx, card, { flipped: !card.flipped });
     await writeLog(ctx, {
       gameId: card.gameId,
       actorId: card.controllerId,
@@ -242,7 +303,7 @@ export const setController = mutation({
     const card = await ctx.db.get(cardId);
     if (!card) throw new Error("Card not found");
 
-    await ctx.db.patch(cardId, { controllerId });
+    await patchTrackedCard(ctx, card, { controllerId });
     await writeLog(ctx, {
       gameId: card.gameId,
       actorId: controllerId,
@@ -264,7 +325,7 @@ export const updateCounters = mutation({
     if (!card) throw new Error("Card not found");
 
     const cleaned = counters.filter((c) => c.count !== 0);
-    await ctx.db.patch(cardId, { counters: cleaned });
+    await patchTrackedCard(ctx, card, { counters: cleaned });
     await writeLog(ctx, {
       gameId: card.gameId,
       actorId: card.controllerId,
@@ -329,7 +390,7 @@ export const applyCardData = internalMutation({
   handler: async (ctx, { cardId, name, imageUrl, typeLine }) => {
     const card = await ctx.db.get(cardId);
     if (!card) return;
-    await ctx.db.patch(cardId, { name, imageUrl, typeLine });
+    await patchTrackedCard(ctx, card, { name, imageUrl, typeLine });
   },
 });
 

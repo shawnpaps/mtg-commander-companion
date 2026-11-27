@@ -1,4 +1,4 @@
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 
 /**
@@ -20,6 +20,14 @@ export type InversePatch =
     }
   | null;
 
+export async function patchTrackedCard(
+  ctx: MutationCtx,
+  card: Doc<"cards">,
+  patch: Partial<Omit<Doc<"cards">, "_id" | "_creationTime">>,
+) {
+  await ctx.db.patch(card._id, { ...patch, revision: (card.revision ?? 0) + 1 });
+}
+
 export async function applyInverse(ctx: MutationCtx, inverse: InversePatch) {
   if (!inverse) return false;
   switch (inverse.kind) {
@@ -31,7 +39,7 @@ export async function applyInverse(ctx: MutationCtx, inverse: InversePatch) {
     case "patchCard": {
       const existing = await ctx.db.get(inverse.cardId);
       if (!existing) return false;
-      await ctx.db.patch(inverse.cardId, inverse.patch as never);
+      await patchTrackedCard(ctx, existing, inverse.patch as never);
       return true;
     }
     case "patchPlayer": {

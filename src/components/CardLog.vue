@@ -34,7 +34,9 @@ function describe(entry: Doc<"gameLog">) {
     case "turn.passed":
       return `Turn ${p.turnNumber} — ${who}`;
     case "card.cast":
-      return `${who} cast ${p.name}`;
+      return p.to === "graveyard"
+        ? `${who} recorded ${p.name} in their graveyard`
+        : `${who} cast ${p.name}`;
     case "commander.set":
       return `${who} chose ${p.name} as commander`;
     case "card.moved":

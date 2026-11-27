@@ -145,6 +145,7 @@ export const fetchCard = action({
       scryfallId: row.scryfallId,
       name: row.name,
       imageUrl: imagesFor(card).normal ?? imagesFor(card).large,
+      typeLine: typeLineFor(card),
     };
   },
 });

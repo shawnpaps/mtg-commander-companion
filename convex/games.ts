@@ -133,6 +133,8 @@ export const joinGame = mutation({
 export const startGame = mutation({
   args: { gameId: v.id("games") },
   handler: async (ctx, { gameId }) => {
+    const game = await ctx.db.get(gameId);
+    if (!game || game.status !== "lobby") return;
     const players = await ctx.db
       .query("players")
       .withIndex("by_game", (q) => q.eq("gameId", gameId))
@@ -157,6 +159,7 @@ export const nextTurn = mutation({
   handler: async (ctx, { gameId }) => {
     const game = await ctx.db.get(gameId);
     if (!game) throw new Error("Game not found");
+    if (game.status !== "active") return;
     const players = (
       await ctx.db
         .query("players")

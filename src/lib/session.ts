@@ -10,14 +10,16 @@ export const sessionId = ref<Id<"sessions"> | null>(null);
 export const displayName = ref<string>(localStorage.getItem(NAME_KEY) ?? "");
 
 /** Mint (or read back) this device's anonymous identity token. */
-function getToken(): string {
+export function getSessionToken(): string {
   const existing = localStorage.getItem(TOKEN_KEY);
   if (existing) return existing;
 
   const token =
     typeof crypto.randomUUID === "function"
       ? crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
+      : Array.from(crypto.getRandomValues(new Uint8Array(24)), (byte) =>
+          byte.toString(16).padStart(2, "0"),
+        ).join("");
   localStorage.setItem(TOKEN_KEY, token);
   return token;
 }
@@ -34,7 +36,7 @@ export function ensureSession(): Promise<Id<"sessions">> {
 
   pending = convex
     .mutation(api.sessions.getOrCreateSession, {
-      token: getToken(),
+      token: getSessionToken(),
       name: displayName.value || undefined,
     })
     .then((result) => {

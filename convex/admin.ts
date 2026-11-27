@@ -66,6 +66,10 @@ export const deleteGame = internalMutation({
       .query("gameLog")
       .withIndex("by_game", (q) => q.eq("gameId", game._id))
       .collect();
+    const voiceCommands = await ctx.db
+      .query("commanderVoiceCommands")
+      .withIndex("by_game_issued", (q) => q.eq("gameId", game._id))
+      .collect();
     const votes = await ctx.db
       .query("winnerVotes")
       .withIndex("by_game", (q) => q.eq("gameId", game._id))
@@ -81,6 +85,7 @@ export const deleteGame = internalMutation({
 
     for (const card of cards) await ctx.db.delete(card._id);
     for (const entry of log) await ctx.db.delete(entry._id);
+    for (const command of voiceCommands) await ctx.db.delete(command._id);
     for (const vote of votes) await ctx.db.delete(vote._id);
     // Dropping participants removes this game from every player's W/L record,
     // which is the point: a deleted game shouldn't still count against anyone.
